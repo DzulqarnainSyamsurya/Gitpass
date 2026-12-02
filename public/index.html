@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daftar — GetPass</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body class="registration">
+<main class="registration-layout">
+  <section class="registration-intro">
+    <div class="brand">GetPass</div>
+    <span class="eyebrow">Registrasi terbuka</span>
+    <h1>Raih pengalaman seru bersama.</h1>
+    <p>Pindai QR komunitas / instansi untuk membuka formulir yang sesuai. Setelah mendaftar, simpan tiket digital Anda.</p>
+    <span class="date-pill">Makassar &nbsp;•&nbsp; IDR Fest 2026</span>
+  </section>
+
+  <div class="registration-form">
+  <section id="eventScanView" class="card event-scan-card">
+    <span class="step-label">Langkah 1 · Verifikasi acara</span>
+    <h2>Pindai QR pendaftaran</h2>
+    <p class="sub">Arahkan kamera ke QR komunitas / instansi yang dipajang panitia.</p>
+    <div class="scanner-actions">
+      <button class="btn hidden" id="retryEventScan" type="button">Aktifkan kamera</button>
+    </div>
+    <div id="eventCamera" class="qr-video event-camera" hidden></div>
+    <p id="eventScanStatus" class="scanner-status" role="status" aria-live="polite">Meminta akses kamera…</p>
+    <div id="eventScanMsg" class="msg" role="alert"></div>
+  </section>
+
+  <div id="formView" class="card hidden">
+    <span class="step-label">Langkah 2 · Data peserta</span>
+    <h2>Pendaftaran peserta</h2>
+    <p class="sub">Isi data untuk komunitas / instansi yang tercantum di QR.</p>
+    <form id="f" novalidate>
+      <input id="eventQrToken" name="eventQr" type="hidden">
+      <label for="nama">Nama lengkap</label>
+      <input id="nama" name="nama" autocomplete="name" required maxlength="80" placeholder="Contoh: Andi Pratama">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" autocomplete="email" required placeholder="nama@email.com">
+      <label for="wa">Nomor WhatsApp</label>
+      <input id="wa" name="wa" type="tel" inputmode="tel" autocomplete="tel" required placeholder="08xxxxxxxxxx">
+      <label for="komunitas">Komunitas / Instansi</label>
+      <select id="komunitas" name="komunitas" required><option value="">Memuat komunitas…</option></select>
+      <div id="msg" class="msg" role="alert"></div>
+      <button class="btn ghost block" id="changeEventQr" type="button">Pindai QR komunitas / instansi lain</button>
+      <button class="btn block" id="submit" type="submit">Daftar sekarang</button>
+    </form>
+  </div>
+
+  <div id="doneView" class="card hidden">
+    <h2>Pendaftaran berhasil 🎉</h2>
+    <p class="sub">Simpan atau screenshot kode tiket ini.</p>
+      <div class="ticket">
+        <div class="sub" style="margin:0">Kode tiket</div>
+        <div class="k code" id="kode"></div>
+        <img id="ticketQr" class="ticket-qr" alt="QR code tiket peserta">
+        <div class="sub ticket-hint" style="margin:0">Tunjukkan QR ini saat check-in dan penukaran souvenir.</div>
+        <div class="big" id="dn" style="margin-top:14px"></div>
+        <div class="sub" id="dk" style="margin:0"></div>
+      </div>
+      <button class="btn ghost block" id="copy">Salin kode</button>
+      <button class="btn ghost block" id="again" style="margin-top:10px">Daftarkan peserta lain</button>
+  </div>
+  </div>
+</main>
+
+<script src="/assets/html5-qrcode.min.js"></script>
+<script src="/assets/qr-scanner.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const sel = $('komunitas'), msg = $('msg');
+const eventScanner = createQrScanner($('eventCamera'), async (value) => {
+  $('eventScanStatus').textContent = 'Memvalidasi QR acara…';
+  $('eventScanMsg').className = 'msg';
+  try {
+    const r = await fetch('/api/registration/validate?qr=' + encodeURIComponent(value.trim()));
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'QR acara tidak valid.');
+    if (d.penuh) throw new Error(`Kuota ${d.komunitas} sudah penuh. Pindai QR instansi lain.`);
+    await loadInfo(d.komunitas);
+    $('eventQrToken').value = value.trim();
+    $('eventScanView').classList.add('hidden');
+    $('formView').classList.remove('hidden');
+    $('nama').focus();
+    window.scrollTo(0, 0);
+  } catch (error) {
+    $('eventScanMsg').className = 'msg show err';
+    $('eventScanMsg').textContent = error.message;
+    $('eventScanStatus').textContent = error.message.includes('Kuota')
+      ? 'Kuota pada QR ini penuh. Hubungi panitia atau pindai QR instansi lain.'
+      : 'QR tidak valid. Pindai QR pendaftaran resmi.';
+    $('retryEventScan').classList.remove('hidden');
+  }
+}, (message) => {
+  $('eventScanStatus').textContent = message;
+  $('retryEventScan').classList.remove('hidden');
+});
+
+async function startEventScanner() {
+  $('retryEventScan').classList.add('hidden');
+  $('eventScanStatus').textContent = 'Meminta akses kamera…';
+  try {
+    await eventScanner.start();
+    $('eventScanStatus').textContent = 'Kamera aktif — arahkan ke QR komunitas / instansi.';
+  } catch (error) {
+    $('eventScanStatus').textContent = error.message;
+    $('retryEventScan').classList.remove('hidden');
+  }
+}
+$('retryEventScan').addEventListener('click', startEventScanner);
+
+async function loadInfo(communityName) {
+  try {
+    const r = await fetch('/api/info'); const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Gagal memuat komunitas');
+    const community = d.communities.find((item) => item.nama === communityName);
+    if (!community) throw new Error('Komunitas / instansi pada QR tidak ditemukan.');
+    if (community.penuh) throw new Error(`Kuota ${community.nama} sudah penuh.`);
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
+    sel.innerHTML = `<option value="${esc(community.nama)}">${esc(community.nama)} · ${esc(community.kategori)} — sisa ${community.sisa}</option>`;
+    sel.value = community.nama;
+    return community;
+  } catch (error) {
+    sel.innerHTML = '<option value="">Gagal memuat komunitas / instansi</option>';
+    throw error;
+  }
+}
+
+$('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  msg.className = 'msg';
+  const body = Object.fromEntries(new FormData(e.target));
+  $('submit').disabled = true; $('submit').textContent = 'Mengirim…';
+  try {
+    const r = await fetch('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Gagal mendaftar');
+    $('kode').textContent = d.kode; $('dn').textContent = d.nama; $('dk').textContent = d.komunitas;
+    $('ticketQr').src = `/api/ticket/qr?kode=${encodeURIComponent(d.kode)}`;
+    $('formView').classList.add('hidden'); $('doneView').classList.remove('hidden');
+    window.scrollTo(0, 0);
+  } catch (err) {
+    msg.className = 'msg show err'; msg.textContent = err.message;
+  } finally { $('submit').disabled = false; $('submit').textContent = 'Daftar sekarang'; }
+});
+$('changeEventQr').onclick = () => {
+  $('eventQrToken').value = '';
+  $('formView').classList.add('hidden');
+  $('eventScanView').classList.remove('hidden');
+  $('eventScanMsg').className = 'msg';
+  startEventScanner();
+};
+$('copy').onclick = async () => { try { await navigator.clipboard.writeText($('kode').textContent); $('copy').textContent = 'Tersalin ✓'; } catch {} };
+$('again').onclick = () => {
+  $('f').reset();
+  $('doneView').classList.add('hidden');
+  $('formView').classList.add('hidden');
+  $('eventScanView').classList.remove('hidden');
+  $('eventScanMsg').className = 'msg';
+  startEventScanner();
+};
+startEventScanner();
+</script>
+</body>
+</html>

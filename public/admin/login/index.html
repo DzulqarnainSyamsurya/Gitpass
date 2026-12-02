@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Masuk Admin — GetPass</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body class="admin-login">
+    <div class="wrap hero">
+      <div class="brand">GetPass</div>
+      <h1>Masuk admin</h1>
+      <p class="sub">Khusus panitia.</p>
+      <form class="card" id="f">
+        <label for="pw">Password</label>
+        <input
+          id="pw"
+          type="password"
+          autocomplete="current-password"
+          required
+          autofocus
+        />
+        <div id="msg" class="msg" role="alert"></div>
+        <button class="btn block" type="submit">Masuk</button>
+      </form>
+      <section class="registration-qr-card">
+        <label for="registrationCommunity">QR pendaftaran untuk komunitas / instansi</label>
+        <select id="registrationCommunity"><option value="">Memuat daftar…</option></select>
+        <p id="registrationQrMessage" class="scanner-status" role="status"></p>
+        <button class="btn ghost block" id="toggleRegistrationQr" type="button">Tampilkan QR pendaftaran</button>
+        <div class="hidden" id="registrationQrPanel">
+          <p class="sub qr-download-hint">QR ini akan mengarahkan peserta ke pilihan komunitas / instansi yang dipilih.</p>
+          <img id="registrationQrImage" class="registration-qr-image" alt="QR pendaftaran komunitas / instansi">
+          <a id="downloadRegistrationQr" class="btn ghost block" href="#">Unduh QR pendaftaran</a>
+        </div>
+      </section>
+    </div>
+    <script src="/assets/admin.js"></script>
+    <script>
+      document.getElementById("f").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const m = document.getElementById("msg");
+        m.className = "msg";
+        try {
+          await api("/api/admin/login", {
+            method: "POST",
+            body: JSON.stringify({
+              password: document.getElementById("pw").value,
+            }),
+          });
+          location.href = "/admin/dashboard/";
+        } catch (err) {
+          showMsg(m, "err", err.message);
+        }
+      });
+      const communitySelect = document.getElementById("registrationCommunity");
+      const qrPanel = document.getElementById("registrationQrPanel");
+      const qrButton = document.getElementById("toggleRegistrationQr");
+      const qrMessage = document.getElementById("registrationQrMessage");
+      const qrImage = document.getElementById("registrationQrImage");
+      const downloadLink = document.getElementById("downloadRegistrationQr");
+      fetch("/api/info")
+        .then(async (response) => {
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || "Gagal memuat komunitas.");
+          communitySelect.replaceChildren();
+          const placeholder = document.createElement("option");
+          placeholder.value = "";
+          placeholder.textContent = "Pilih komunitas / instansi";
+          communitySelect.appendChild(placeholder);
+          data.communities.forEach((community) => {
+            const option = document.createElement("option");
+            option.value = community.nama;
+            option.textContent = `${community.nama} · ${community.kategori}${community.penuh ? " (penuh)" : ""}`;
+            option.disabled = community.penuh;
+            communitySelect.appendChild(option);
+          });
+          qrMessage.textContent = "Setiap QR mengunci pendaftaran ke komunitas / instansi yang dipilih.";
+        })
+        .catch((error) => {
+          communitySelect.replaceChildren(new Option("Gagal memuat daftar", ""));
+          qrMessage.textContent = error.message;
+        });
+      qrButton.addEventListener("click", () => {
+        const komunitas = communitySelect.value;
+        if (!komunitas) {
+          qrMessage.textContent = "Pilih komunitas / instansi terlebih dahulu.";
+          return;
+        }
+        const query = "?komunitas=" + encodeURIComponent(komunitas);
+        qrImage.src = "/api/registration/qr" + query + "&v=" + Date.now();
+        downloadLink.href = "/api/registration/qr" + query + "&download=1";
+        qrImage.alt = "QR pendaftaran " + komunitas;
+        qrPanel.classList.remove("hidden");
+        qrButton.classList.add("hidden");
+        qrMessage.textContent = "QR untuk " + komunitas + " siap dicetak atau dipajang.";
+      });
+      communitySelect.addEventListener("change", () => {
+        qrPanel.classList.add("hidden");
+        qrButton.classList.remove("hidden");
+        qrImage.removeAttribute("src");
+        qrMessage.textContent = "Pilih Tampilkan QR untuk membuat QR komunitas / instansi ini.";
+      });
+      document.getElementById("downloadRegistrationQr").addEventListener("click", (event) => {
+        if (event.currentTarget.getAttribute("href") === "#") event.preventDefault();
+      });
+    </script>
+  </body>
+</html>

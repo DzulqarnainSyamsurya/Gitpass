@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Data peserta — GetPass</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">GetPass</div>
+      <h1>Data peserta</h1>
+      <p class="sub">Cari, tinjau, dan ekspor seluruh pendaftar.</p>
+      <nav class="nav" id="nav"></nav>
+      <div class="card">
+        <div class="row" style="align-items: center; margin-bottom: 12px">
+          <input
+            id="q"
+            type="search"
+            placeholder="Cari nama, kode, email, WhatsApp, komunitas…"
+            style="flex: 3"
+          />
+          <a
+            class="btn ghost"
+            href="/api/admin/peserta.csv"
+            style="flex: 0 0 auto"
+            >Unduh CSV</a
+          >
+        </div>
+        <div class="sub" id="count">Memuat…</div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Kode</th>
+                <th>Nama</th>
+                <th>Kontak</th>
+                <th>Komunitas</th>
+                <th>Daftar</th>
+                <th>Check-in</th>
+                <th>Souvenir</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+    <script src="/assets/admin.js"></script>
+    <script>
+      renderNav("peserta");
+      const $ = (id) => document.getElementById(id);
+      let timer;
+      async function load() {
+        try {
+          const d = await api(
+            "/api/admin/peserta?q=" + encodeURIComponent($("q").value.trim()),
+          );
+          $("count").textContent = `${d.total} peserta`;
+          $("rows").innerHTML = d.items.length
+            ? d.items
+                .map(
+                  (p) => `
+      <tr>
+        <td class="code">${esc(p.kode)}</td>
+        <td>${esc(p.nama)}</td>
+        <td>${esc(p.email)}<br><span class="sub" style="margin:0">${esc(p.wa)}</span></td>
+        <td>${esc(p.komunitas)}</td>
+        <td>${fmtTime(p.createdAt)}</td>
+        <td>${p.checkinAt ? `<span class="pill ok">${fmtTime(p.checkinAt)}</span>` : '<span class="pill no">Belum</span>'}</td>
+        <td>${p.voucherAt ? `<span class="pill ok">${fmtTime(p.voucherAt)}</span>` : '<span class="pill no">Belum</span>'}</td>
+        <td><button class="btn danger" data-id="${esc(p.id)}" data-n="${esc(p.nama)}">Hapus</button></td>
+      </tr>`,
+                )
+                .join("")
+            : '<tr><td colspan="8">Tidak ada data.</td></tr>';
+        } catch (e) {
+          if (e.message !== "unauth")
+            $("count").textContent = "Gagal memuat: " + e.message;
+        }
+      }
+      $("q").addEventListener("input", () => {
+        clearTimeout(timer);
+        timer = setTimeout(load, 250);
+      });
+      $("rows").addEventListener("click", async (e) => {
+        const b = e.target.closest("button[data-id]");
+        if (!b) return;
+        if (
+          !confirm(
+            `Hapus peserta "${b.dataset.n}"? Tindakan ini tidak bisa dibatalkan.`,
+          )
+        )
+          return;
+        try {
+          await api(
+            "/api/admin/peserta?id=" + encodeURIComponent(b.dataset.id),
+            { method: "DELETE" },
+          );
+          load();
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+      load();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Check-in — GetPass</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">GetPass</div>
+      <h1>Check-in peserta</h1>
+      <p class="sub">Scan tiket satu per satu atau check-in rombongan sekolah.</p>
+      <nav class="nav" id="nav"></nav>
+
+      <div class="feature-tabs" role="tablist" aria-label="Jenis check-in">
+        <button class="feature-tab active" id="tab-qr" type="button" role="tab" aria-selected="true">Bukan Sekolah · QR</button>
+        <button class="feature-tab" id="tab-school" type="button" role="tab" aria-selected="false">Sekolah</button>
+      </div>
+
+      <section id="qr-panel" class="card qr-panel">
+        <h2>Check-in dengan QR</h2>
+        <p class="sub">Arahkan QR tiket ke kamera. Periksa data peserta sebelum mengonfirmasi check-in.</p>
+        <div class="scanner-actions">
+          <button class="btn" id="startCamera" type="button">Buka kamera</button>
+          <button class="btn ghost hidden" id="stopCamera" type="button">Tutup kamera</button>
+        </div>
+        <div class="qr-video" id="camera" hidden></div>
+        <p class="scanner-status" id="cameraStatus" role="status" aria-live="polite">Siapkan kamera untuk memindai QR tiket.</p>
+
+        <form class="manual-code" id="lookupForm">
+          <label for="kode">Atau masukkan kode tiket</label>
+          <div class="row">
+            <input id="kode" class="code" placeholder="IDR-XXXXX" autocomplete="off" autocapitalize="characters" required />
+            <button class="btn ghost" type="submit">Cari peserta</button>
+          </div>
+        </form>
+        <div id="msg" class="msg" role="alert"></div>
+        <div class="scan-next hidden" id="scanNext">
+          <span>Siap melayani peserta berikutnya.</span>
+          <button class="btn ghost" id="scanAgain" type="button">Pindai peserta berikutnya</button>
+        </div>
+      </section>
+
+      <section id="school-panel" class="card hidden">
+        <div class="section-heading">
+          <div>
+            <h2>Check-in rombongan sekolah</h2>
+            <p class="sub">Pilih sekolah, tinjau roster, lalu centang peserta yang hadir.</p>
+          </div>
+        </div>
+        <div class="school-picker">
+          <label for="schoolSelect">Pilih sekolah</label>
+          <select id="schoolSelect"><option value="">Memuat daftar sekolah…</option></select>
+          <button class="btn" id="loadSchool" type="button">Tampilkan peserta</button>
+        </div>
+        <p class="scanner-status" id="schoolMessage" role="status" aria-live="polite"></p>
+        <div id="schoolRoster" class="hidden">
+          <div class="roster-toolbar">
+            <label class="select-all"><input id="selectAllPending" type="checkbox" /> Centang semua yang belum check-in</label>
+            <button class="btn" id="checkinSelected" type="button">Check-in yang dicentang</button>
+          </div>
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr><th>Hadir</th><th>Nama</th><th>WhatsApp</th><th>Email</th><th>Status</th><th>Aksi</th></tr>
+              </thead>
+              <tbody id="schoolParticipants"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="modal-backdrop hidden" id="participantModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-card">
+        <h2 id="modalTitle">Data peserta</h2>
+        <p class="sub">Periksa data sebelum menyimpan check-in.</p>
+        <dl class="participant-details" id="participantDetails"></dl>
+        <p id="modalMessage" class="msg" role="status"></p>
+        <button class="btn block" id="confirmCheckin" type="button">Konfirmasi check-in</button>
+        <button class="btn ghost block" id="closeModal" type="button">Tutup</button>
+      </div>
+    </div>
+
+    <script src="/assets/admin.js"></script>
+    <script src="/assets/html5-qrcode.min.js"></script>
+    <script src="/assets/qr-scanner.js"></script>
+    <script>
+      renderNav("checkin");
+      const $ = (id) => document.getElementById(id);
+      let activeTab = "qr";
+      let selectedParticipant = null;
+      let schoolsLoaded = false;
+      const scanner = createQrScanner($("camera"), (value) => {
+        const kode = value.trim().toUpperCase();
+        if (!/^IDR-[A-HJ-NP-Z2-9]{5}$/.test(kode)) {
+          showMsg($("msg"), "err", "QR tidak berisi kode tiket IDR Fest yang valid.");
+          $("cameraStatus").textContent = "QR tidak valid. Coba pindai lagi.";
+          showCameraControls();
+          return;
+        }
+        $("kode").value = kode;
+        lookupParticipant(kode);
+      }, (message) => {
+        $("cameraStatus").textContent = message;
+        showCameraControls();
+      });
+
+      function showCameraControls() {
+        $("startCamera").classList.remove("hidden");
+        $("stopCamera").classList.add("hidden");
+      }
+
+      async function startCamera() {
+        $("cameraStatus").textContent = "Meminta akses kamera…";
+        try {
+          await scanner.start();
+          $("startCamera").classList.add("hidden");
+          $("stopCamera").classList.remove("hidden");
+          $("cameraStatus").textContent = "Kamera aktif — arahkan ke QR tiket peserta.";
+        } catch (error) {
+          $("cameraStatus").textContent = error.message;
+          showCameraControls();
+        }
+      }
+
+      $("startCamera").onclick = startCamera;
+      $("stopCamera").onclick = () => {
+        scanner.stop();
+        showCameraControls();
+        $("cameraStatus").textContent = "Pemindaian dihentikan.";
+      };
+      $("scanAgain").onclick = startCamera;
+
+      function setTab(tab) {
+        activeTab = tab;
+        const school = tab === "school";
+        $("qr-panel").classList.toggle("hidden", school);
+        $("school-panel").classList.toggle("hidden", !school);
+        $("tab-qr").classList.toggle("active", !school);
+        $("tab-school").classList.toggle("active", school);
+        $("tab-qr").setAttribute("aria-selected", String(!school));
+        $("tab-school").setAttribute("aria-selected", String(school));
+        if (school) {
+          scanner.stop();
+          showCameraControls();
+          if (!schoolsLoaded) loadSchools();
+        }
+      }
+      $("tab-qr").onclick = () => setTab("qr");
+      $("tab-school").onclick = () => setTab("school");
+
+      function setModalMessage(type, text) {
+        $("modalMessage").className = text ? `msg show ${type}` : "msg";
+        $("modalMessage").textContent = text;
+      }
+
+      function showParticipant(p) {
+        selectedParticipant = p;
+        const details = $("participantDetails");
+        details.replaceChildren();
+        [
+          ["Nama", p.nama],
+          ["Kode tiket", p.kode],
+          ["Komunitas", p.komunitas],
+          ["Status", p.checkinAt ? `Sudah check-in · ${fmtTime(p.checkinAt)}` : "Belum check-in"],
+        ].forEach(([label, value]) => {
+          const wrapper = document.createElement("div");
+          const term = document.createElement("dt");
+          const description = document.createElement("dd");
+          term.textContent = label;
+          description.textContent = value || "—";
+          wrapper.append(term, description);
+          details.appendChild(wrapper);
+        });
+        $("modalTitle").textContent = p.checkinAt ? "Peserta sudah check-in" : "Data peserta ditemukan";
+        $("confirmCheckin").classList.toggle("hidden", Boolean(p.checkinAt));
+        $("confirmCheckin").disabled = false;
+        $("confirmCheckin").textContent = "Konfirmasi check-in";
+        setModalMessage(p.checkinAt ? "warn" : "ok", p.checkinAt ? "Check-in peserta ini sudah tercatat." : "");
+        $("participantModal").classList.remove("hidden");
+        $("closeModal").focus();
+      }
+
+      async function lookupParticipant(kode) {
+        scanner.stop();
+        showCameraControls();
+        $("cameraStatus").textContent = "Mencari data peserta…";
+        $("scanNext").classList.add("hidden");
+        try {
+          const p = await api(`/api/admin/lookup?kode=${encodeURIComponent(kode)}`);
+          showParticipant(p);
+        } catch (error) {
+          if (error.message === "unauth") return;
+          showMsg($("msg"), "err", error.message);
+          $("cameraStatus").textContent = "Peserta tidak ditemukan. Coba scan atau cari kode lagi.";
+          $("scanNext").classList.remove("hidden");
+        }
+      }
+
+      $("lookupForm").addEventListener("submit", (event) => {
+        event.preventDefault();
+        $("msg").className = "msg";
+        lookupParticipant($("kode").value.trim().toUpperCase());
+      });
+
+      $("confirmCheckin").onclick = async () => {
+        if (!selectedParticipant) return;
+        $("confirmCheckin").disabled = true;
+        $("confirmCheckin").textContent = "Menyimpan check-in…";
+        try {
+          const result = await api("/api/admin/checkin", {
+            method: "POST",
+            body: JSON.stringify({ kode: selectedParticipant.kode }),
+          });
+          selectedParticipant = result.peserta;
+          $("modalTitle").textContent = "Check-in berhasil";
+          $("confirmCheckin").classList.add("hidden");
+          setModalMessage("ok", `${result.peserta.nama} berhasil check-in.`);
+          $("cameraStatus").textContent = "Check-in berhasil.";
+        } catch (error) {
+          if (error.message === "unauth") return;
+          $("confirmCheckin").disabled = false;
+          $("confirmCheckin").textContent = "Konfirmasi check-in";
+          setModalMessage(error.status === 409 ? "warn" : "err", error.message);
+        }
+      };
+
+      function closeModal() {
+        $("participantModal").classList.add("hidden");
+        selectedParticipant = null;
+        if (activeTab === "qr") {
+          $("kode").value = "";
+          $("scanNext").classList.remove("hidden");
+          setTimeout(startCamera, 250);
+        }
+      }
+      $("closeModal").onclick = closeModal;
+      $("participantModal").addEventListener("click", (event) => {
+        if (event.target === $("participantModal")) closeModal();
+      });
+
+      async function loadSchools() {
+        $("schoolMessage").textContent = "Memuat daftar sekolah…";
+        try {
+          const result = await api("/api/admin/sekolah");
+          schoolsLoaded = true;
+          const select = $("schoolSelect");
+          const previousSelection = select.value;
+          select.replaceChildren();
+          const placeholder = document.createElement("option");
+          placeholder.value = "";
+          placeholder.textContent = result.schools.length ? "Pilih sekolah" : "Belum ada sekolah";
+          select.appendChild(placeholder);
+          result.schools.forEach((school) => {
+            const option = document.createElement("option");
+            option.value = school.nama;
+            option.textContent = `${school.nama} · ${school.checkedIn}/${school.total} check-in`;
+            select.appendChild(option);
+            if (school.nama === previousSelection) option.selected = true;
+          });
+          $("schoolMessage").textContent = result.schools.length
+            ? "Pilih sekolah untuk memuat roster peserta."
+            : 'Tambahkan komunitas di data/db.json dengan kategori "Sekolah" untuk mengaktifkan roster.';
+        } catch (error) {
+          if (error.message !== "unauth") $("schoolMessage").textContent = `Gagal memuat sekolah: ${error.message}`;
+        }
+      }
+
+      function makeField(value, field, type) {
+        const input = document.createElement("input");
+        input.value = value || "";
+        input.type = type || "text";
+        input.dataset.field = field;
+        input.className = "roster-input";
+        return input;
+      }
+
+      function makeParticipantRow(participant) {
+        const row = document.createElement("tr");
+        row.dataset.id = participant.id;
+        const checkCell = document.createElement("td");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "school-present";
+        checkbox.checked = !participant.checkinAt;
+        checkbox.disabled = Boolean(participant.checkinAt);
+        checkCell.appendChild(checkbox);
+
+        const name = document.createElement("td");
+        name.appendChild(makeField(participant.nama, "nama"));
+        const phone = document.createElement("td");
+        phone.appendChild(makeField(participant.wa, "wa", "tel"));
+        const email = document.createElement("td");
+        email.appendChild(makeField(participant.email, "email", "email"));
+        const statusCell = document.createElement("td");
+        const status = document.createElement("span");
+        status.className = `pill ${participant.checkinAt ? "ok" : "no"}`;
+        status.textContent = participant.checkinAt ? `Check-in · ${fmtTime(participant.checkinAt)}` : "Belum";
+        statusCell.appendChild(status);
+        const actionCell = document.createElement("td");
+        const save = document.createElement("button");
+        save.type = "button";
+        save.className = "btn ghost roster-save";
+        save.textContent = "Simpan";
+        save.addEventListener("click", () => saveParticipant(row, save));
+        actionCell.appendChild(save);
+        row.append(checkCell, name, phone, email, statusCell, actionCell);
+        return row;
+      }
+
+      async function loadSchoolParticipants() {
+        const komunitas = $("schoolSelect").value;
+        if (!komunitas) {
+          $("schoolRoster").classList.add("hidden");
+          $("schoolMessage").textContent = "Pilih sekolah terlebih dahulu.";
+          return;
+        }
+        $("schoolMessage").textContent = "Memuat roster peserta…";
+        try {
+          const result = await api(`/api/admin/sekolah/peserta?komunitas=${encodeURIComponent(komunitas)}`);
+          const rows = $("schoolParticipants");
+          rows.replaceChildren();
+          result.items.forEach((participant) => rows.appendChild(makeParticipantRow(participant)));
+          $("schoolRoster").classList.remove("hidden");
+          $("selectAllPending").checked = false;
+          $("schoolMessage").textContent = `${result.items.length} peserta ditemukan untuk ${result.komunitas}.`;
+          if (!result.items.length) {
+            const empty = document.createElement("tr");
+            empty.innerHTML = '<td colspan="6">Belum ada peserta terdaftar untuk sekolah ini.</td>';
+            rows.appendChild(empty);
+          }
+        } catch (error) {
+          if (error.message !== "unauth") $("schoolMessage").textContent = `Gagal memuat roster: ${error.message}`;
+        }
+      }
+
+      $("loadSchool").onclick = loadSchoolParticipants;
+      $("schoolSelect").onchange = loadSchoolParticipants;
+      $("selectAllPending").onchange = () => {
+        document.querySelectorAll(".school-present:not(:disabled)").forEach((checkbox) => {
+          checkbox.checked = $("selectAllPending").checked;
+        });
+      };
+
+      async function saveParticipant(row, button) {
+        const payload = { id: row.dataset.id };
+        row.querySelectorAll("[data-field]").forEach((input) => {
+          payload[input.dataset.field] = input.value.trim();
+        });
+        button.disabled = true;
+        button.textContent = "Menyimpan…";
+        try {
+          await api("/api/admin/sekolah/peserta", {
+            method: "PATCH",
+            body: JSON.stringify(payload),
+          });
+          $("schoolMessage").textContent = "Data peserta berhasil disimpan.";
+          $("schoolMessage").className = "scanner-status success-text";
+        } catch (error) {
+          if (error.message !== "unauth") $("schoolMessage").textContent = error.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = "Simpan";
+        }
+      }
+
+      $("checkinSelected").onclick = async () => {
+        const ids = Array.from(document.querySelectorAll("#schoolParticipants tr"))
+          .filter((row) => {
+            const checkbox = row.querySelector(".school-present");
+            return checkbox && checkbox.checked && !checkbox.disabled;
+          })
+          .map((row) => row.dataset.id);
+        if (!ids.length) {
+          $("schoolMessage").textContent = "Centang peserta yang hadir terlebih dahulu.";
+          return;
+        }
+        const button = $("checkinSelected");
+        button.disabled = true;
+        button.textContent = "Mencatat check-in…";
+        try {
+          const result = await api("/api/admin/sekolah/checkin", {
+            method: "POST",
+            body: JSON.stringify({ ids }),
+          });
+          const summary =
+            `${result.checkedIn} berhasil check-in` +
+            (result.alreadyCheckedIn ? `, ${result.alreadyCheckedIn} sudah check-in` : "") +
+            (result.notEligible ? `, ${result.notEligible} tidak valid` : "") + ".";
+          await loadSchools();
+          await loadSchoolParticipants();
+          $("schoolMessage").textContent = summary;
+          $("schoolMessage").className = "scanner-status success-text";
+        } catch (error) {
+          if (error.message !== "unauth") $("schoolMessage").textContent = error.message;
+        } finally {
+          button.disabled = false;
+          button.textContent = "Check-in yang dicentang";
+        }
+      };
+
+      startCamera();
+    </script>
+  </body>
+</html>

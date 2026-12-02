@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Dashboard — GetPass</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">GetPass</div>
+      <h1>Dashboard rekap peserta</h1>
+      <p class="sub">
+        Ringkasan pendaftar, check-in, penukaran voucher, dan stok souvenir.
+      </p>
+      <nav class="nav" id="nav"></nav>
+      <div
+        class="row"
+        style="
+          justify-content: space-between;
+          margin-bottom: 10px;
+          align-items: center;
+        "
+      >
+        <span class="sub" id="status" style="margin: 0">Memuat data…</span>
+        <button class="btn ghost" id="reload" style="flex: 0 0 auto">
+          Muat ulang
+        </button>
+      </div>
+
+      <div class="grid stats">
+        <div class="card stat">
+          <div class="lbl">Total pendaftar</div>
+          <div class="val" id="sTotal">—</div>
+        </div>
+        <div class="card stat">
+          <div class="lbl">Sudah check-in</div>
+          <div class="val" id="sCheck">—</div>
+          <div class="note" id="nCheck">&nbsp;</div>
+        </div>
+        <div class="card stat">
+          <div class="lbl">Voucher ditukar</div>
+          <div class="val" id="sRedeem">—</div>
+          <div class="note" id="nRedeem">&nbsp;</div>
+        </div>
+        <div class="card stat">
+          <div class="lbl">Stok souvenir tersisa</div>
+          <div class="val" id="sStock">—</div>
+          <div class="note" id="nStock">Terpakai — dari —</div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom: 14px">
+        <h2>Aktivitas peserta per jam</h2>
+        <p class="sub" style="margin-bottom: 6px">
+          Jumlah pendaftar, check-in, dan penukaran souvenir berdasarkan jam (24
+          jam terakhir pada data tersimpan).
+        </p>
+        <div class="legend">
+          <span><i style="background: #ff7a2f"></i>Pendaftar</span>
+          <span><i style="background: #4cc9f0"></i>Check-in</span>
+          <span><i style="background: #2ecc8f"></i>Souvenir</span>
+        </div>
+        <div id="chart"></div>
+      </div>
+
+      <div class="card">
+        <h2>Rekap kuota komunitas</h2>
+        <p class="sub">
+          Jumlah pendaftar dan persentase kuota yang sudah terisi.
+        </p>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Komunitas</th>
+                <th>Kategori</th>
+                <th>Terdaftar</th>
+                <th>Kuota</th>
+                <th>Keterisian</th>
+              </tr>
+            </thead>
+            <tbody id="rows">
+              <tr>
+                <td colspan="5">Memuat rekap komunitas…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <script src="/assets/admin.js"></script>
+    <script>
+      renderNav("dashboard");
+      const $ = (id) => document.getElementById(id);
+      const pct = (a, b) =>
+        b ? Math.round((a / b) * 100) + "% dari pendaftar" : " ";
+
+      function drawChart(h) {
+        const el = $("chart");
+        if (!h.length) {
+          el.innerHTML = '<p class="sub">Belum ada aktivitas.</p>';
+          return;
+        }
+        const W = Math.max(640, h.length * 64),
+          H = 220,
+          pl = 30,
+          pb = 34,
+          pt = 10;
+        const max = Math.max(
+          1,
+          ...h.flatMap((x) => [x.pendaftar, x.checkin, x.souvenir]),
+        );
+        const step = Math.max(1, Math.ceil(max / 4)),
+          top = Math.ceil(max / step) * step;
+        const gw = (W - pl) / h.length,
+          bw = Math.min(14, (gw - 10) / 3);
+        const y = (v) => pt + (H - pt - pb) * (1 - v / top);
+        const cols = ["#ff7a2f", "#4cc9f0", "#2ecc8f"],
+          keys = ["pendaftar", "checkin", "souvenir"];
+        let s = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="min-width:${Math.min(W, 640)}px" role="img" aria-label="Aktivitas per jam">`;
+        for (let v = 0; v <= top; v += step)
+          s += `<line x1="${pl}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="#2b3163"/><text x="${pl - 6}" y="${y(v) + 4}" text-anchor="end" fill="#9aa0cc" font-size="11">${v}</text>`;
+        h.forEach((d, i) => {
+          const cx = pl + gw * i + gw / 2;
+          keys.forEach((k, j) => {
+            const bh = y(0) - y(d[k]),
+              x = cx + (j - 1) * (bw + 2) - bw / 2;
+            s += `<rect x="${x}" y="${y(d[k])}" width="${bw}" height="${Math.max(0, bh)}" rx="2" fill="${cols[j]}"><title>${d.label} — ${k}: ${d[k]}</title></rect>`;
+          });
+          s += `<text x="${cx}" y="${H - 12}" text-anchor="middle" fill="#9aa0cc" font-size="11">${d.label.split(" ")[1]}</text>`;
+          if (i === 0 || d.label.slice(0, 5) !== h[i - 1].label.slice(0, 5))
+            s += `<text x="${cx}" y="${H}" text-anchor="middle" fill="#9aa0cc" font-size="10">${d.label.slice(0, 5)}</text>`;
+        });
+        el.innerHTML = `<div class="tablewrap">${s}</svg></div>`;
+      }
+
+      async function load() {
+        $("status").textContent = "Memuat data…";
+        try {
+          const d = await api("/api/admin/stats");
+          $("sTotal").textContent = d.total;
+          $("sCheck").textContent = d.checkedIn;
+          $("nCheck").textContent = pct(d.checkedIn, d.total);
+          $("sRedeem").textContent = d.redeemed;
+          $("nRedeem").textContent = pct(d.redeemed, d.checkedIn).replace(
+            "pendaftar",
+            "peserta check-in",
+          );
+          $("sStock").textContent = d.stockLeft;
+          $("nStock").textContent =
+            `Terpakai ${d.redeemed} dari ${d.stockTotal}`;
+          drawChart(d.hourly);
+          $("rows").innerHTML = d.communities
+            .map(
+              (c) => `
+      <tr><td>${esc(c.nama)}</td><td>${esc(c.kategori)}</td><td>${c.terdaftar}</td><td>${c.kuota}</td>
+      <td><div class="row" style="align-items:center;gap:10px"><div class="bar ${c.persen >= 100 ? "full" : ""}"><i style="width:${Math.min(100, c.persen)}%"></i></div><span style="flex:0 0 52px">${c.persen}%</span></div></td></tr>`,
+            )
+            .join("");
+          $("status").textContent =
+            "Diperbarui " + new Date().toLocaleTimeString("id-ID");
+        } catch (e) {
+          if (e.message !== "unauth")
+            $("status").textContent = "Gagal memuat: " + e.message;
+        }
+      }
+      $("reload").onclick = load;
+      load();
+      setInterval(load, 30000);
+    </script>
+  </body>
+</html>

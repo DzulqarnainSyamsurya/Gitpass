@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tukar Souvenir — GetPass</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">GetPass</div>
+      <h1>Tukar souvenir</h1>
+      <p class="sub">Scan QR tiket dan konfirmasi data peserta sebelum menukar souvenir.</p>
+      <nav class="nav" id="nav"></nav>
+
+      <section class="card qr-panel">
+        <h2>Scan tiket peserta</h2>
+        <p class="sub">Peserta harus sudah check-in dan belum menukar souvenir.</p>
+        <div class="scanner-actions">
+          <button class="btn" id="startCamera" type="button">Buka kamera</button>
+          <button class="btn ghost hidden" id="stopCamera" type="button">Tutup kamera</button>
+        </div>
+        <div class="qr-video" id="camera" hidden></div>
+        <p class="scanner-status" id="cameraStatus" role="status" aria-live="polite">Siapkan kamera untuk memindai QR tiket.</p>
+        <form class="manual-code" id="lookupForm">
+          <label for="kode">Atau masukkan kode tiket</label>
+          <div class="row">
+            <input id="kode" class="code" placeholder="IDR-XXXXX" autocomplete="off" autocapitalize="characters" required />
+            <button class="btn ghost" type="submit">Cari peserta</button>
+          </div>
+        </form>
+        <div id="msg" class="msg" role="alert"></div>
+        <div class="scan-next hidden" id="scanNext">
+          <span>Siap melayani peserta berikutnya.</span>
+          <button class="btn ghost" id="scanAgain" type="button">Pindai peserta berikutnya</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="modal-backdrop hidden" id="participantModal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-card">
+        <h2 id="modalTitle">Data peserta</h2>
+        <p class="sub">Periksa kelayakan sebelum menukar souvenir.</p>
+        <dl class="participant-details" id="participantDetails"></dl>
+        <p id="modalMessage" class="msg" role="status"></p>
+        <button class="btn block" id="confirmVoucher" type="button">Konfirmasi tukar souvenir</button>
+        <button class="btn ghost block" id="closeModal" type="button">Tutup</button>
+      </div>
+    </div>
+
+    <script src="/assets/admin.js"></script>
+    <script src="/assets/html5-qrcode.min.js"></script>
+    <script src="/assets/qr-scanner.js"></script>
+    <script>
+      renderNav("voucher");
+      const $ = (id) => document.getElementById(id);
+      let selectedParticipant = null;
+      const scanner = createQrScanner($("camera"), (value) => {
+        const kode = value.trim().toUpperCase();
+        if (!/^IDR-[A-HJ-NP-Z2-9]{5}$/.test(kode)) {
+          showMsg($("msg"), "err", "QR tidak berisi kode tiket IDR Fest yang valid.");
+          $("cameraStatus").textContent = "QR tidak valid. Coba pindai lagi.";
+          showCameraControls();
+          return;
+        }
+        $("kode").value = kode;
+        lookupParticipant(kode);
+      }, (message) => {
+        $("cameraStatus").textContent = message;
+        showCameraControls();
+      });
+
+      function showCameraControls() {
+        $("startCamera").classList.remove("hidden");
+        $("stopCamera").classList.add("hidden");
+      }
+
+      async function startCamera() {
+        $("cameraStatus").textContent = "Meminta akses kamera…";
+        try {
+          await scanner.start();
+          $("startCamera").classList.add("hidden");
+          $("stopCamera").classList.remove("hidden");
+          $("cameraStatus").textContent = "Kamera aktif — arahkan ke QR tiket peserta.";
+        } catch (error) {
+          $("cameraStatus").textContent = error.message;
+          showCameraControls();
+        }
+      }
+      $("startCamera").onclick = startCamera;
+      $("stopCamera").onclick = () => {
+        scanner.stop();
+        showCameraControls();
+        $("cameraStatus").textContent = "Pemindaian dihentikan.";
+      };
+      $("scanAgain").onclick = startCamera;
+
+      function setModalMessage(type, text) {
+        $("modalMessage").className = text ? `msg show ${type}` : "msg";
+        $("modalMessage").textContent = text;
+      }
+
+      function showParticipant(p) {
+        selectedParticipant = p;
+        const details = $("participantDetails");
+        details.replaceChildren();
+        [
+          ["Nama", p.nama],
+          ["Kode tiket", p.kode],
+          ["Komunitas", p.komunitas],
+          ["Check-in", p.checkinAt ? `Sudah · ${fmtTime(p.checkinAt)}` : "Belum check-in"],
+          ["Souvenir", p.voucherAt ? `Sudah ditukar · ${fmtTime(p.voucherAt)}` : "Belum ditukar"],
+        ].forEach(([label, value]) => {
+          const wrapper = document.createElement("div");
+          const term = document.createElement("dt");
+          const description = document.createElement("dd");
+          term.textContent = label;
+          description.textContent = value || "—";
+          wrapper.append(term, description);
+          details.appendChild(wrapper);
+        });
+
+        const blocked = !p.checkinAt || Boolean(p.voucherAt);
+        $("modalTitle").textContent = p.voucherAt ? "Souvenir sudah ditukar" : "Data peserta ditemukan";
+        $("confirmVoucher").classList.toggle("hidden", blocked);
+        $("confirmVoucher").disabled = false;
+        $("confirmVoucher").textContent = "Konfirmasi tukar souvenir";
+        setModalMessage(
+          blocked ? "warn" : "ok",
+          !p.checkinAt ? "Peserta harus check-in terlebih dahulu." : p.voucherAt ? "Voucher peserta ini sudah ditukar." : ""
+        );
+        $("participantModal").classList.remove("hidden");
+        $("closeModal").focus();
+      }
+
+      async function lookupParticipant(kode) {
+        scanner.stop();
+        showCameraControls();
+        $("cameraStatus").textContent = "Mencari data peserta…";
+        $("scanNext").classList.add("hidden");
+        try {
+          const p = await api(`/api/admin/lookup?kode=${encodeURIComponent(kode)}`);
+          showParticipant(p);
+        } catch (error) {
+          if (error.message === "unauth") return;
+          showMsg($("msg"), "err", error.message);
+          $("cameraStatus").textContent = "Peserta tidak ditemukan. Coba scan atau cari kode lagi.";
+          $("scanNext").classList.remove("hidden");
+        }
+      }
+
+      $("lookupForm").addEventListener("submit", (event) => {
+        event.preventDefault();
+        $("msg").className = "msg";
+        lookupParticipant($("kode").value.trim().toUpperCase());
+      });
+
+      $("confirmVoucher").onclick = async () => {
+        if (!selectedParticipant) return;
+        $("confirmVoucher").disabled = true;
+        $("confirmVoucher").textContent = "Menyimpan penukaran…";
+        try {
+          const result = await api("/api/admin/voucher", {
+            method: "POST",
+            body: JSON.stringify({ kode: selectedParticipant.kode }),
+          });
+          selectedParticipant = result.peserta;
+          $("modalTitle").textContent = "Souvenir berhasil ditukar";
+          $("confirmVoucher").classList.add("hidden");
+          setModalMessage("ok", `Penukaran berhasil. Stok tersisa: ${result.stockLeft}.`);
+          $("cameraStatus").textContent = "Penukaran berhasil.";
+        } catch (error) {
+          if (error.message === "unauth") return;
+          $("confirmVoucher").disabled = false;
+          $("confirmVoucher").textContent = "Konfirmasi tukar souvenir";
+          setModalMessage(error.status === 409 ? "warn" : "err", error.message);
+        }
+      };
+
+      function closeModal() {
+        $("participantModal").classList.add("hidden");
+        selectedParticipant = null;
+        $("kode").value = "";
+        $("scanNext").classList.remove("hidden");
+        setTimeout(startCamera, 250);
+      }
+      $("closeModal").onclick = closeModal;
+      $("participantModal").addEventListener("click", (event) => {
+        if (event.target === $("participantModal")) closeModal();
+      });
+      startCamera();
+    </script>
+  </body>
+</html>
