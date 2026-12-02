@@ -23,6 +23,16 @@ npm start
 
 Variabel opsional: `PORT` (default 3000), `EVENT_TZ` (default `Asia/Makassar`).
 
+## Deploy ke Vercel
+
+Impor repository GitHub ke Vercel. `vercel.json` mengarahkan semua rute ke Express app di `server.js`. Atur environment variables berikut di **Project Settings > Environment Variables**:
+
+- `ADMIN_PASSWORD` — wajib, password admin.
+- `GOOGLE_SHEET_WEBHOOK_URL` — wajib untuk pendaftaran dan perubahan data di Vercel agar tersimpan permanen.
+- `GETPASS_SECRET` — opsional, secret stabil untuk QR dan session. Jika tidak diatur, secret diturunkan dari `ADMIN_PASSWORD`.
+
+Filesystem function Vercel tidak digunakan untuk menyimpan perubahan. Aplikasi memakai memori sementara dan mengirim setiap perubahan ke Google Sheets sebelum menyatakan berhasil. Jika webhook gagal atau belum dikonfigurasi, API perubahan data mengembalikan error agar perubahan tidak dilaporkan berhasil. Memori serverless dapat hilang atau berbeda antar-instance; jangan mengandalkannya sebagai penyimpanan permanen. Perubahan Apps Script harus di-deploy ulang sebagai versi Web App terbaru.
+
 ## Sinkronisasi Google Sheets
 
 1. Buka spreadsheet yang ditautkan.
@@ -40,7 +50,7 @@ $env:ADMIN_PASSWORD="buat-sandi-kuat"
 npm start
 ```
 
-Sheet bernama `Peserta` akan dibuat otomatis dengan kolom data peserta, check-in, dan souvenir. Perubahan yang gagal dikirim disimpan pada `data/google-sheet.queue.json` lalu dicoba ulang setiap 60 detik.
+Sheet bernama `Peserta` akan dibuat otomatis dengan kolom data peserta, check-in, dan souvenir. Di server lokal, perubahan yang gagal dikirim disimpan pada `data/google-sheet.queue.json` lalu dicoba ulang setiap 60 detik. Di Vercel antrean hanya berada di memori sementara, jadi pastikan webhook aktif.
 
 ## Mengatur event
 

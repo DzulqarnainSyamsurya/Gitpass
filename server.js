@@ -1,6 +1,6 @@
 // GetPass — Sistem registrasi event (Node.js 18+)
 // Jalankan: node server.js   |   Admin: /admin/dashboard/
-const http = require('http');
+const express = require('express');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -9,16 +9,37 @@ const QRCode = require('qrcode');
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 if (!ADMIN_PASSWORD) throw new Error('ADMIN_PASSWORD wajib diatur sebelum menjalankan GetPass.');
+const IS_VERCEL = process.env.VERCEL === '1';
 const TZ = process.env.EVENT_TZ || 'Asia/Makassar';
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const PUB = path.join(__dirname, 'public');
 const GOOGLE_SHEET_WEBHOOK_URL = process.env.GOOGLE_SHEET_WEBHOOK_URL || '';
 const SHEET_QUEUE_FILE = path.join(DATA_DIR, 'google-sheet.queue.json');
+const READ_ONLY_FS_ERRORS = new Set(['EACCES', 'EROFS', 'EPERM', 'ENOSPC']);
+let filePersistenceAvailable = !IS_VERCEL;
+let persistenceWarningShown = false;
+let memorySheetQueue = [];
+
+function disableFilePersistence(error) {
+  filePersistenceAvailable = false;
+  if (!persistenceWarningShown) {
+    console.warn(
+      'Penyimpanan file lokal tidak tersedia; data hanya sementara di memori. ' +
+      'Atur GOOGLE_SHEET_WEBHOOK_URL untuk penyimpanan permanen.',
+      error && error.code ? `(${error.code})` : '',
+    );
+    persistenceWarningShown = true;
+  }
+}
+
+function isReadOnlyFileError(error) {
+  return Boolean(error && (READ_ONLY_FS_ERRORS.has(error.code) || (IS_VERCEL && error.code === 'ENOENT')));
+}
 
 // ---------- Database (file JSON) ----------
 const DEFAULT_DB = {
-  secret: crypto.randomBytes(32).toString('hex'),
+  secret: process.env.GETPASS_SECRET || crypto.createHash('sha256').update(ADMIN_PASSWORD).digest('hex'),
   eventName: 'IDR FEST 2026',
   souvenirStock: 500,
   communities: [
@@ -35,9 +56,19 @@ const DEFAULT_DB = {
 };
 
 function loadDB() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(DB_FILE)) saveDB(DEFAULT_DB);
-  const d = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  let d;
+  try {
+    d = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT' && !IS_VERCEL) {
+      d = JSON.parse(JSON.stringify(DEFAULT_DB));
+    } else if (isReadOnlyFileError(error)) {
+      disableFilePersistence(error);
+      d = JSON.parse(JSON.stringify(DEFAULT_DB));
+    } else {
+      throw error;
+    }
+  }
   d.eventName ||= DEFAULT_DB.eventName;
   d.souvenirStock = Number.isFinite(d.souvenirStock) ? d.souvenirStock : DEFAULT_DB.souvenirStock;
   d.communities = Array.isArray(d.communities) ? d.communities : DEFAULT_DB.communities;
@@ -47,9 +78,16 @@ function loadDB() {
   return d;
 }
 function saveDB(d) {
+  if (!filePersistenceAvailable) return;
   const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(d, null, 2));
-  fs.renameSync(tmp, DB_FILE);
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(d, null, 2));
+    fs.renameSync(tmp, DB_FILE);
+  } catch (error) {
+    if (!isReadOnlyFileError(error)) throw error;
+    disableFilePersistence(error);
+  }
 }
 let db = loadDB();
 
@@ -187,16 +225,40 @@ const schoolParticipant = (p) => ({
 
 // ---------- Google Sheets sink ----------
 function readSheetQueue() {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(SHEET_QUEUE_FILE)) return [];
-  try { return JSON.parse(fs.readFileSync(SHEET_QUEUE_FILE, 'utf8')); }
-  catch { return []; }
+  if (!filePersistenceAvailable) return memorySheetQueue;
+  try {
+    memorySheetQueue = JSON.parse(fs.readFileSync(SHEET_QUEUE_FILE, 'utf8'));
+    if (!Array.isArray(memorySheetQueue)) throw new Error('Antrean Google Sheets bukan array.');
+  } catch (error) {
+    if (error.code === 'ENOENT') return memorySheetQueue;
+    if (isReadOnlyFileError(error)) {
+      disableFilePersistence(error);
+      return memorySheetQueue;
+    }
+    throw error;
+  }
+  return memorySheetQueue;
 }
 function saveSheetQueue(queue) {
-  fs.writeFileSync(SHEET_QUEUE_FILE, JSON.stringify(queue, null, 2));
+  memorySheetQueue = queue;
+  if (!filePersistenceAvailable) return;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(SHEET_QUEUE_FILE, JSON.stringify(queue, null, 2));
+  } catch (error) {
+    if (!isReadOnlyFileError(error)) throw error;
+    disableFilePersistence(error);
+  }
 }
 async function postToGoogleSheet(payload) {
-  if (!GOOGLE_SHEET_WEBHOOK_URL) return;
+  if (!GOOGLE_SHEET_WEBHOOK_URL) {
+    if (IS_VERCEL) {
+      const error = new Error('GOOGLE_SHEET_WEBHOOK_URL wajib diatur di Vercel.');
+      error.statusCode = 503;
+      throw error;
+    }
+    return;
+  }
   const queue = readSheetQueue();
   queue.push({ ...payload, queuedAt: Date.now() });
   saveSheetQueue(queue);
@@ -216,12 +278,19 @@ async function flushSheetQueue() {
         signal: AbortSignal.timeout(10000),
       });
       if (!r.ok) throw new Error(`Google Sheets mengembalikan HTTP ${r.status}`);
+      const result = await r.json();
+      if (result && result.ok === false) throw new Error(result.error || 'Google Sheets menolak perubahan.');
     } catch (error) {
       console.error('Sinkronisasi Google Sheets gagal:', error.message);
       remaining.push(item);
     }
   }
   saveSheetQueue(remaining);
+  if (remaining.length) {
+    const error = new Error('Sebagian perubahan gagal disimpan ke Google Sheets.');
+    error.statusCode = 503;
+    throw error;
+  }
 }
 const isoSheet = (value) => value ? new Date(value).toISOString() : '';
 const sheetParticipant = (action, p) => ({
@@ -308,7 +377,7 @@ async function api(req, res, url) {
     const p = { id: crypto.randomUUID(), kode: newCode(), nama, email, wa, komunitas: kom, createdAt: Date.now(), checkinAt: null, voucherAt: null };
     db.participants.push(p);
     saveDB(db);
-    postToGoogleSheet(sheetParticipant('upsert', p)).catch(() => {});
+    await postToGoogleSheet(sheetParticipant('upsert', p));
     return send(res, 201, { kode: p.kode, nama: p.nama, komunitas: p.komunitas });
   }
 
@@ -383,7 +452,7 @@ async function api(req, res, url) {
     p.email = email;
     p.wa = wa;
     saveDB(db);
-    postToGoogleSheet(sheetParticipant('upsert', p)).catch(() => {});
+    await postToGoogleSheet(sheetParticipant('upsert', p));
     return send(res, 200, { ok: true, peserta: schoolParticipant(p) });
   }
 
@@ -410,7 +479,7 @@ async function api(req, res, url) {
     }
     if (checkedIn.length) {
       saveDB(db);
-      for (const p of checkedIn) postToGoogleSheet(sheetParticipant('upsert', p)).catch(() => {});
+      for (const p of checkedIn) await postToGoogleSheet(sheetParticipant('upsert', p));
     }
     return send(res, 200, { checkedIn: checkedIn.length, alreadyCheckedIn, notEligible });
   }
@@ -447,7 +516,7 @@ async function api(req, res, url) {
     if (p.checkinAt) return send(res, 409, { error: 'Peserta sudah check-in.', peserta: publicParticipant(p) });
     p.checkinAt = Date.now();
     saveDB(db);
-    postToGoogleSheet(sheetParticipant('upsert', p)).catch(() => {});
+    await postToGoogleSheet(sheetParticipant('upsert', p));
     return send(res, 200, { ok: true, peserta: publicParticipant(p) });
   }
   if (route === 'POST /api/admin/voucher') {
@@ -459,7 +528,7 @@ async function api(req, res, url) {
     if (stats().stockLeft <= 0) return send(res, 409, { error: 'Stok souvenir habis.' });
     p.voucherAt = Date.now();
     saveDB(db);
-    postToGoogleSheet(sheetParticipant('upsert', p)).catch(() => {});
+    await postToGoogleSheet(sheetParticipant('upsert', p));
     return send(res, 200, { ok: true, peserta: publicParticipant(p), stockLeft: stats().stockLeft });
   }
   if (route === 'DELETE /api/admin/peserta') {
@@ -469,7 +538,7 @@ async function api(req, res, url) {
     const removed = db.participants[i];
     db.participants.splice(i, 1);
     saveDB(db);
-    postToGoogleSheet({ action: 'delete', kode: removed.kode }).catch(() => {});
+    await postToGoogleSheet({ action: 'delete', kode: removed.kode });
     return send(res, 200, { ok: true });
   }
   return send(res, 404, { error: 'Not found' });
@@ -495,21 +564,34 @@ function serveStatic(req, res, url) {
   });
 }
 
-http.createServer(async (req, res) => {
+const app = express();
+app.disable('x-powered-by');
+app.all('*', async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     return serveStatic(req, res, url);
   } catch (e) {
-    send(res, 400, { error: e.message === 'too large' ? 'Data terlalu besar.' : 'Permintaan tidak valid.' });
-  }
-}).listen(PORT, () => {
-  console.log(`GetPass berjalan di http://localhost:${PORT}`);
-  console.log(`Admin: http://localhost:${PORT}/admin/dashboard/  (password: dari ADMIN_PASSWORD)`);
-  if (GOOGLE_SHEET_WEBHOOK_URL) {
-    console.log('Google Sheets sinkronisasi aktif');
-    flushSheetQueue().catch(() => {});
+    console.error('Permintaan GetPass gagal:', e);
+    const status = e.message === 'too large' ? 413 : (e.statusCode || 400);
+    const message = status === 413 ? 'Data terlalu besar.' : (status === 503
+      ? 'Penyimpanan permanen gagal. Silakan coba lagi.'
+      : 'Permintaan tidak valid.');
+    send(res, status, { error: message });
   }
 });
 
-if (GOOGLE_SHEET_WEBHOOK_URL) setInterval(() => flushSheetQueue().catch(() => {}), 60 * 1000);
+if (GOOGLE_SHEET_WEBHOOK_URL && !IS_VERCEL) {
+  flushSheetQueue().catch((error) => console.error('Sinkronisasi Google Sheets gagal:', error));
+  setInterval(() => flushSheetQueue().catch((error) => console.error('Retry Google Sheets gagal:', error)), 60 * 1000);
+}
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`GetPass berjalan di http://localhost:${PORT}`);
+    console.log(`Admin: http://localhost:${PORT}/admin/dashboard/  (password: dari ADMIN_PASSWORD)`);
+    if (GOOGLE_SHEET_WEBHOOK_URL) console.log('Google Sheets sinkronisasi aktif');
+  });
+}
+
+module.exports = app;
