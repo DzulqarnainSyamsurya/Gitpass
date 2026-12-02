@@ -35,14 +35,9 @@
     <p class="sub">Isi data untuk komunitas / instansi yang tercantum di QR.</p>
     <form id="f" novalidate>
       <input id="eventQrToken" name="eventQr" type="hidden">
-      <label for="nama">Nama lengkap</label>
-      <input id="nama" name="nama" autocomplete="name" required maxlength="80" placeholder="Contoh: Andi Pratama">
-      <label for="email">Email</label>
-      <input id="email" name="email" type="email" autocomplete="email" required placeholder="nama@email.com">
-      <label for="wa">Nomor WhatsApp</label>
-      <input id="wa" name="wa" type="tel" inputmode="tel" autocomplete="tel" required placeholder="08xxxxxxxxxx">
-      <label for="komunitas">Komunitas / Instansi</label>
-      <select id="komunitas" name="komunitas" required><option value="">Memuat komunitas…</option></select>
+      <input id="komunitas" name="komunitas" type="hidden">
+      <p class="registration-community" id="communityName"></p>
+      <div id="dynamicFields"></div>
       <div id="msg" class="msg" role="alert"></div>
       <button class="btn ghost block" id="changeEventQr" type="button">Pindai QR komunitas / instansi lain</button>
       <button class="btn block" id="submit" type="submit">Daftar sekarang</button>
@@ -70,7 +65,8 @@
 <script src="/assets/qr-scanner.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
-const sel = $('komunitas'), msg = $('msg');
+const msg = $('msg');
+let currentFormFields = [];
 const eventScanner = createQrScanner($('eventCamera'), async (value) => {
   $('eventScanStatus').textContent = 'Memvalidasi QR acara…';
   $('eventScanMsg').className = 'msg';
@@ -79,11 +75,11 @@ const eventScanner = createQrScanner($('eventCamera'), async (value) => {
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || 'QR acara tidak valid.');
     if (d.penuh) throw new Error(`Kuota ${d.komunitas} sudah penuh. Pindai QR instansi lain.`);
-    await loadInfo(d.komunitas);
+    renderRegistrationForm(d);
     $('eventQrToken').value = value.trim();
     $('eventScanView').classList.add('hidden');
     $('formView').classList.remove('hidden');
-    $('nama').focus();
+    $('form-nama').focus();
     window.scrollTo(0, 0);
   } catch (error) {
     $('eventScanMsg').className = 'msg show err';
@@ -98,6 +94,37 @@ const eventScanner = createQrScanner($('eventCamera'), async (value) => {
   $('retryEventScan').classList.remove('hidden');
 });
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[character]));
+}
+
+function renderRegistrationForm(community) {
+  currentFormFields = community.formFields || [];
+  $('komunitas').value = community.komunitas;
+  $('communityName').textContent = `${community.komunitas} · ${community.kategori}`;
+  $('dynamicFields').innerHTML = currentFormFields.map((field) => {
+    const id = `form-${field.key}`;
+    const required = field.required ? ' required' : '';
+    const autocomplete = field.key === 'nama' ? ' autocomplete="name" maxlength="80"'
+      : field.key === 'email' ? ' autocomplete="email"'
+        : field.key === 'wa' ? ' inputmode="tel" autocomplete="tel" maxlength="20"' : '';
+    const placeholder = field.key === 'nama' ? ' placeholder="Contoh: Andi Pratama"'
+      : field.key === 'email' ? ' placeholder="nama@email.com"'
+        : field.key === 'wa' ? ' placeholder="08xxxxxxxxxx"' : '';
+    let input;
+    if (field.type === 'select') {
+      input = `<select id="${id}" data-extra-field="${escapeHtml(field.key)}"${required}><option value="">Pilih ${escapeHtml(field.label.toLowerCase())}</option>${(field.options || []).map((option) => `<option value="${escapeHtml(option)}">${escapeHtml(option)}</option>`).join('')}</select>`;
+    } else {
+      const type = field.type === 'email' || field.type === 'tel' ? field.type : field.type === 'number' ? 'number' : 'text';
+      const name = field.builtin ? ` name="${escapeHtml(field.key)}"` : ` data-extra-field="${escapeHtml(field.key)}"`;
+      input = `<input id="${id}"${name} type="${type}"${required}${autocomplete}${placeholder}${field.type === 'number' ? ' step="any"' : ''}>`;
+    }
+    return `<label for="${id}">${escapeHtml(field.label)}${field.required ? ' <span aria-hidden="true">*</span>' : ''}</label>${input}`;
+  }).join('');
+}
+
 async function startEventScanner() {
   $('retryEventScan').classList.add('hidden');
   $('eventScanStatus').textContent = 'Meminta akses kamera…';
@@ -111,27 +138,15 @@ async function startEventScanner() {
 }
 $('retryEventScan').addEventListener('click', startEventScanner);
 
-async function loadInfo(communityName) {
-  try {
-    const r = await fetch('/api/info'); const d = await r.json();
-    if (!r.ok) throw new Error(d.error || 'Gagal memuat komunitas');
-    const community = d.communities.find((item) => item.nama === communityName);
-    if (!community) throw new Error('Komunitas / instansi pada QR tidak ditemukan.');
-    if (community.penuh) throw new Error(`Kuota ${community.nama} sudah penuh.`);
-    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-    sel.innerHTML = `<option value="${esc(community.nama)}">${esc(community.nama)} · ${esc(community.kategori)} — sisa ${community.sisa}</option>`;
-    sel.value = community.nama;
-    return community;
-  } catch (error) {
-    sel.innerHTML = '<option value="">Gagal memuat komunitas / instansi</option>';
-    throw error;
-  }
-}
-
 $('f').addEventListener('submit', async (e) => {
   e.preventDefault();
   msg.className = 'msg';
   const body = Object.fromEntries(new FormData(e.target));
+  body.fields = {};
+  currentFormFields.filter((field) => !field.builtin).forEach((field) => {
+    const input = document.getElementById(`form-${field.key}`);
+    body.fields[field.key] = input ? input.value : '';
+  });
   $('submit').disabled = true; $('submit').textContent = 'Mengirim…';
   try {
     const r = await fetch('/api/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

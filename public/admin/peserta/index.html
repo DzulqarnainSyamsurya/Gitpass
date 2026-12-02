@@ -10,38 +10,24 @@
     <div class="wrap">
       <div class="brand">GetPass</div>
       <h1>Data peserta</h1>
-      <p class="sub">Cari, tinjau, dan ekspor seluruh pendaftar.</p>
+      <p class="sub">Cari, tinjau, dan ekspor peserta beserta data formulir instansinya.</p>
       <nav class="nav" id="nav"></nav>
       <div class="card">
-        <div class="row" style="align-items: center; margin-bottom: 12px">
-          <input
-            id="q"
-            type="search"
-            placeholder="Cari nama, kode, email, WhatsApp, komunitas…"
-            style="flex: 3"
-          />
-          <a
-            class="btn ghost"
-            href="/api/admin/peserta.csv"
-            style="flex: 0 0 auto"
-            >Unduh CSV</a
-          >
+        <div class="participant-toolbar">
+          <div>
+            <label for="communityFilter">Filter komunitas / instansi</label>
+            <select id="communityFilter"><option value="">Semua instansi</option></select>
+          </div>
+          <div>
+            <label for="q">Cari peserta</label>
+            <input id="q" type="search" placeholder="Nama, kode tiket, email, WhatsApp…">
+          </div>
+          <a class="btn ghost export-button" id="export" href="/api/admin/peserta.csv">Unduh CSV / Excel</a>
         </div>
         <div class="sub" id="count">Memuat…</div>
         <div class="tablewrap">
           <table>
-            <thead>
-              <tr>
-                <th>Kode</th>
-                <th>Nama</th>
-                <th>Kontak</th>
-                <th>Komunitas</th>
-                <th>Daftar</th>
-                <th>Check-in</th>
-                <th>Souvenir</th>
-                <th></th>
-              </tr>
-            </thead>
+            <thead id="head"></thead>
             <tbody id="rows"></tbody>
           </table>
         </div>
@@ -52,58 +38,77 @@
       renderNav("peserta");
       const $ = (id) => document.getElementById(id);
       let timer;
+      let currentFields = [];
+
+      function selectedCommunityParameter() {
+        const id = $("communityFilter").value;
+        return id ? `&communityId=${encodeURIComponent(id)}` : "";
+      }
+
+      async function loadCommunities() {
+        const data = await api("/api/admin/communities");
+        const selected = $("communityFilter").value;
+        $("communityFilter").innerHTML = '<option value="">Semua instansi</option>' +
+          data.communities.map((community) =>
+            `<option value="${esc(community.id)}">${esc(community.nama)}${community.active ? "" : " · nonaktif"}</option>`
+          ).join("");
+        $("communityFilter").value = selected;
+      }
+
       async function load() {
         try {
-          const d = await api(
-            "/api/admin/peserta?q=" + encodeURIComponent($("q").value.trim()),
-          );
-          $("count").textContent = `${d.total} peserta`;
-          $("rows").innerHTML = d.items.length
-            ? d.items
-                .map(
-                  (p) => `
-      <tr>
-        <td class="code">${esc(p.kode)}</td>
-        <td>${esc(p.nama)}</td>
-        <td>${esc(p.email)}<br><span class="sub" style="margin:0">${esc(p.wa)}</span></td>
-        <td>${esc(p.komunitas)}</td>
-        <td>${fmtTime(p.createdAt)}</td>
-        <td>${p.checkinAt ? `<span class="pill ok">${fmtTime(p.checkinAt)}</span>` : '<span class="pill no">Belum</span>'}</td>
-        <td>${p.voucherAt ? `<span class="pill ok">${fmtTime(p.voucherAt)}</span>` : '<span class="pill no">Belum</span>'}</td>
-        <td><button class="btn danger" data-id="${esc(p.id)}" data-n="${esc(p.nama)}">Hapus</button></td>
-      </tr>`,
-                )
-                .join("")
-            : '<tr><td colspan="8">Tidak ada data.</td></tr>';
-        } catch (e) {
-          if (e.message !== "unauth")
-            $("count").textContent = "Gagal memuat: " + e.message;
+          const query = `?q=${encodeURIComponent($("q").value.trim())}${selectedCommunityParameter()}`;
+          const data = await api(`/api/admin/peserta${query}`);
+          currentFields = data.formFields || [];
+          $("count").textContent = `${data.total} peserta`;
+          const communityId = $("communityFilter").value;
+          $("export").href = `/api/admin/peserta.csv${communityId ? `?communityId=${encodeURIComponent(communityId)}` : ""}`;
+          $("head").innerHTML = `<tr>
+            <th>Tiket digital</th><th>Nama</th><th>Kontak</th><th>Komunitas / instansi</th>
+            ${currentFields.map((field) => `<th>${esc(field.label)}</th>`).join("")}
+            <th>Daftar</th><th>Check-in</th><th>Souvenir</th><th></th>
+          </tr>`;
+          $("rows").innerHTML = data.items.length
+            ? data.items.map((participant) => `
+              <tr>
+                <td><span class="code">${esc(participant.kode)}</span><br>
+                  <a class="ticket-link" href="/api/ticket/qr?kode=${encodeURIComponent(participant.kode)}" target="_blank" rel="noopener">Lihat QR tiket</a>
+                </td>
+                <td>${esc(participant.nama)}</td>
+                <td>${esc(participant.email)}<br><span class="sub cell-sub">${esc(participant.wa)}</span></td>
+                <td>${esc(participant.komunitas)}</td>
+                ${currentFields.map((field) => `<td>${esc(participant.fields && participant.fields[field.key] != null && participant.fields[field.key] !== "" ? participant.fields[field.key] : "—")}</td>`).join("")}
+                <td>${fmtTime(participant.createdAt)}</td>
+                <td>${participant.checkinAt ? `<span class="pill ok">${fmtTime(participant.checkinAt)}</span>` : '<span class="pill no">Belum</span>'}</td>
+                <td>${participant.voucherAt ? `<span class="pill ok">${fmtTime(participant.voucherAt)}</span>` : '<span class="pill no">Belum</span>'}</td>
+                <td><button class="btn danger" data-id="${esc(participant.id)}" data-n="${esc(participant.nama)}">Hapus</button></td>
+              </tr>`).join("")
+            : `<tr><td colspan="${9 + currentFields.length}">Tidak ada data.</td></tr>`;
+        } catch (error) {
+          if (error.message !== "unauth") $("count").textContent = `Gagal memuat: ${error.message}`;
         }
       }
+
       $("q").addEventListener("input", () => {
         clearTimeout(timer);
         timer = setTimeout(load, 250);
       });
-      $("rows").addEventListener("click", async (e) => {
-        const b = e.target.closest("button[data-id]");
-        if (!b) return;
-        if (
-          !confirm(
-            `Hapus peserta "${b.dataset.n}"? Tindakan ini tidak bisa dibatalkan.`,
-          )
-        )
-          return;
+      $("communityFilter").addEventListener("change", load);
+      $("rows").addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-id]");
+        if (!button) return;
+        if (!confirm(`Hapus peserta "${button.dataset.n}"? Tindakan ini tidak bisa dibatalkan.`)) return;
         try {
-          await api(
-            "/api/admin/peserta?id=" + encodeURIComponent(b.dataset.id),
-            { method: "DELETE" },
-          );
-          load();
-        } catch (err) {
-          alert(err.message);
+          await api(`/api/admin/peserta?id=${encodeURIComponent(button.dataset.id)}`, { method: "DELETE" });
+          await load();
+        } catch (error) {
+          alert(error.message);
         }
       });
-      load();
+
+      loadCommunities().then(load).catch((error) => {
+        $("count").textContent = `Gagal memuat daftar instansi: ${error.message}`;
+      });
     </script>
   </body>
 </html>

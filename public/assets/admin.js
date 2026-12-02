@@ -10,7 +10,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const fmtTime = (t) => (t ? new Date(t).toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—');
 function showMsg(el, type, text) { el.className = `msg show ${type}`; el.textContent = text; }
 function renderNav(active) {
-  const items = [['dashboard', 'Dashboard'], ['checkin', 'Check-in'], ['voucher', 'Tukar Souvenir'], ['peserta', 'Data peserta']];
+  const items = [['dashboard', 'Dashboard'], ['communities', 'Instansi & Form'], ['checkin', 'Check-in'], ['voucher', 'Tukar Souvenir'], ['peserta', 'Data peserta']];
   document.getElementById('nav').innerHTML =
     items.map(([k, l]) => `<a href="/admin/${k}/" class="${k === active ? 'active' : ''}">${l}</a>`).join('') +
     `<span class="sp"></span><a class="nav-visit" href="/" target="_blank" rel="noopener">Form pendaftaran ↗</a><button class="nav-logout" id="logout">Keluar</button>`;

@@ -59,6 +59,7 @@
       const qrMessage = document.getElementById("registrationQrMessage");
       const qrImage = document.getElementById("registrationQrImage");
       const downloadLink = document.getElementById("downloadRegistrationQr");
+      const communityNames = new Map();
       fetch("/api/info")
         .then(async (response) => {
           const data = await response.json();
@@ -70,10 +71,11 @@
           communitySelect.appendChild(placeholder);
           data.communities.forEach((community) => {
             const option = document.createElement("option");
-            option.value = community.nama;
+              option.value = community.id;
             option.textContent = `${community.nama} · ${community.kategori}${community.penuh ? " (penuh)" : ""}`;
             option.disabled = community.penuh;
             communitySelect.appendChild(option);
+              communityNames.set(community.id, community.nama);
           });
           qrMessage.textContent = "Setiap QR mengunci pendaftaran ke komunitas / instansi yang dipilih.";
         })
@@ -82,18 +84,19 @@
           qrMessage.textContent = error.message;
         });
       qrButton.addEventListener("click", () => {
-        const komunitas = communitySelect.value;
-        if (!komunitas) {
+        const communityId = communitySelect.value;
+        if (!communityId) {
           qrMessage.textContent = "Pilih komunitas / instansi terlebih dahulu.";
           return;
         }
-        const query = "?komunitas=" + encodeURIComponent(komunitas);
+        const communityName = communityNames.get(communityId) || "komunitas / instansi";
+        const query = "?communityId=" + encodeURIComponent(communityId);
         qrImage.src = "/api/registration/qr" + query + "&v=" + Date.now();
         downloadLink.href = "/api/registration/qr" + query + "&download=1";
-        qrImage.alt = "QR pendaftaran " + komunitas;
+        qrImage.alt = "QR pendaftaran " + communityName;
         qrPanel.classList.remove("hidden");
         qrButton.classList.add("hidden");
-        qrMessage.textContent = "QR untuk " + komunitas + " siap dicetak atau dipajang.";
+        qrMessage.textContent = "QR untuk " + communityName + " siap dicetak atau dipajang.";
       });
       communitySelect.addEventListener("change", () => {
         qrPanel.classList.add("hidden");

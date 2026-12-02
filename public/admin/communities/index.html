@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Instansi & Form — GetPass</title>
+    <link rel="stylesheet" href="/assets/style.css" />
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="brand">GetPass</div>
+      <h1>Instansi & formulir</h1>
+      <p class="sub">Kelola komunitas, formulir peserta, dan QR pendaftaran.</p>
+      <nav class="nav" id="nav"></nav>
+      <p class="sub" id="status" role="status">Memuat daftar instansi…</p>
+
+      <section class="card" style="margin-bottom:16px">
+        <h2 id="formTitle">Tambah komunitas / instansi</h2>
+        <p class="sub">Nama, email, dan WhatsApp adalah kolom inti wajib. Kolom tambahan bisa diatur sesuai instansi.</p>
+        <form id="communityForm">
+          <input type="hidden" id="communityId">
+          <div class="two grid">
+            <div>
+              <label for="name">Nama komunitas / instansi</label>
+              <input id="name" required maxlength="100" placeholder="Contoh: Universitas Makassar">
+            </div>
+            <div>
+              <label for="category">Kategori</label>
+              <input id="category" required maxlength="60" placeholder="Contoh: Kampus">
+            </div>
+          </div>
+          <div class="row community-settings">
+            <div>
+              <label for="quota">Kuota peserta</label>
+              <input id="quota" type="number" min="0" max="100000" step="1" value="100" required>
+            </div>
+            <label class="inline-check" for="active">
+              <input id="active" type="checkbox" checked>
+              <span>Instansi aktif dan bisa menerima pendaftaran</span>
+            </label>
+          </div>
+
+          <div class="form-builder-heading">
+            <div>
+              <h2>Kolom formulir peserta</h2>
+              <p class="sub">Kolom inti selalu wajib; ubah label atau urutannya. Kolom pilihan perlu minimal dua opsi.</p>
+            </div>
+            <button class="btn ghost" type="button" id="addField">Tambah kolom</button>
+          </div>
+          <div id="fieldRows" class="field-builder"></div>
+          <div id="formMessage" class="msg" role="alert"></div>
+          <div class="row form-actions">
+            <button class="btn" type="submit" id="saveCommunity">Simpan instansi</button>
+            <button class="btn ghost hidden" type="button" id="cancelEdit">Batal edit</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="section-heading">
+          <div>
+            <h2>Daftar komunitas / instansi</h2>
+            <p class="sub">Instansi dengan peserta tidak dapat dihapus, tetapi bisa dinonaktifkan.</p>
+          </div>
+          <button class="btn ghost" type="button" id="reload">Muat ulang</button>
+        </div>
+        <div class="tablewrap">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>Nama</th><th>Kategori</th><th>Form</th><th>Peserta</th><th>Status</th><th>Aksi</th></tr>
+            </thead>
+            <tbody id="communities">
+              <tr><td colspan="7">Memuat…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="qrPreview" class="card qr-preview hidden">
+        <div class="section-heading">
+          <div>
+            <h2 id="qrTitle">QR pendaftaran</h2>
+            <p class="sub">QR ini membuka formulir milik instansi yang dipilih.</p>
+          </div>
+          <button class="btn ghost" type="button" id="closeQr">Tutup</button>
+        </div>
+        <img id="qrImage" class="registration-qr-image" alt="QR pendaftaran instansi">
+        <a id="downloadQr" class="btn ghost block" href="#">Unduh PNG resolusi tinggi</a>
+      </section>
+    </div>
+
+    <script src="/assets/admin.js"></script>
+    <script>
+      renderNav("communities");
+      const $ = (id) => document.getElementById(id);
+      const coreFields = [
+        { key: "nama", label: "Nama lengkap", type: "text", required: true, builtin: true, options: [] },
+        { key: "email", label: "Email", type: "email", required: true, builtin: true, options: [] },
+        { key: "wa", label: "Nomor WhatsApp", type: "tel", required: true, builtin: true, options: [] },
+      ];
+      let communities = [];
+      let fieldDraft = [];
+
+      function showFormMessage(type, text) {
+        $("formMessage").className = `msg show ${type}`;
+        $("formMessage").textContent = text;
+      }
+
+      function clearFormMessage() {
+        $("formMessage").className = "msg";
+        $("formMessage").textContent = "";
+      }
+
+      function newFieldKey() {
+        return `field_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      }
+
+      function defaultFields() {
+        return coreFields.map((field) => ({ ...field, options: [] }));
+      }
+
+      function renderFields() {
+        $("fieldRows").innerHTML = fieldDraft.map((field, index) => {
+          const builtin = field.builtin;
+          const options = (field.options || []).join("\n");
+          return `
+            <article class="field-row">
+              <div class="field-controls">
+                <div>
+                  <label for="field-label-${index}">${builtin ? "Kolom inti" : "Label kolom"}</label>
+                  <input id="field-label-${index}" data-field-label="${index}" value="${esc(field.label)}" maxlength="60">
+                  <span class="field-key">${builtin ? "Kolom sistem · " : "ID: "}${esc(field.key)}</span>
+                </div>
+                <div>
+                  <label for="field-type-${index}">Tipe</label>
+                  <select id="field-type-${index}" data-field-type="${index}" ${builtin ? "disabled" : ""}>
+                    <option value="text" ${field.type === "text" ? "selected" : ""}>Teks</option>
+                    <option value="number" ${field.type === "number" ? "selected" : ""}>Angka</option>
+                    <option value="select" ${field.type === "select" ? "selected" : ""}>Pilihan</option>
+                    ${builtin ? `<option value="${esc(field.type)}" selected>${field.type === "email" ? "Email" : "Telepon"}</option>` : ""}
+                  </select>
+                </div>
+                <label class="inline-check field-required">
+                  <input type="checkbox" data-field-required="${index}" ${field.required ? "checked" : ""} ${builtin ? "disabled" : ""}>
+                  <span>Wajib diisi</span>
+                </label>
+                <div class="field-order">
+                  <button class="btn ghost" type="button" data-move="${index}" data-direction="-1" aria-label="Geser ke atas" ${index === 0 ? "disabled" : ""}>↑</button>
+                  <button class="btn ghost" type="button" data-move="${index}" data-direction="1" aria-label="Geser ke bawah" ${index === fieldDraft.length - 1 ? "disabled" : ""}>↓</button>
+                  ${builtin ? "" : `<button class="btn danger" type="button" data-remove="${index}">Hapus</button>`}
+                </div>
+              </div>
+              ${field.type === "select" ? `<div class="field-options"><label for="field-options-${index}">Opsi pilihan (satu per baris)</label><textarea id="field-options-${index}" data-field-options="${index}" rows="3" maxlength="1000" placeholder="Contoh:\nPelajar\nMahasiswa\nUmum">${esc(options)}</textarea></div>` : ""}
+            </article>`;
+        }).join("");
+      }
+
+      $("fieldRows").addEventListener("input", (event) => {
+        const labelIndex = event.target.dataset.fieldLabel;
+        const optionsIndex = event.target.dataset.fieldOptions;
+        if (labelIndex !== undefined) fieldDraft[Number(labelIndex)].label = event.target.value;
+        if (optionsIndex !== undefined) {
+          fieldDraft[Number(optionsIndex)].options = event.target.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+        }
+      });
+
+      $("fieldRows").addEventListener("change", (event) => {
+        const typeIndex = event.target.dataset.fieldType;
+        const requiredIndex = event.target.dataset.fieldRequired;
+        if (typeIndex !== undefined) {
+          const field = fieldDraft[Number(typeIndex)];
+          field.type = event.target.value;
+          field.options = [];
+          renderFields();
+        }
+        if (requiredIndex !== undefined) fieldDraft[Number(requiredIndex)].required = event.target.checked;
+      });
+
+      $("fieldRows").addEventListener("click", (event) => {
+        const move = event.target.closest("[data-move]");
+        const remove = event.target.closest("[data-remove]");
+        if (move) {
+          const index = Number(move.dataset.move);
+          const target = index + Number(move.dataset.direction);
+          if (target >= 0 && target < fieldDraft.length) {
+            [fieldDraft[index], fieldDraft[target]] = [fieldDraft[target], fieldDraft[index]];
+            renderFields();
+          }
+        }
+        if (remove) {
+          fieldDraft.splice(Number(remove.dataset.remove), 1);
+          renderFields();
+        }
+      });
+
+      $("addField").onclick = () => {
+        fieldDraft.push({ key: newFieldKey(), label: "", type: "text", required: false, builtin: false, options: [] });
+        renderFields();
+        $("fieldRows").lastElementChild.querySelector("input").focus();
+      };
+
+      function resetForm() {
+        $("communityForm").reset();
+        $("communityId").value = "";
+        $("active").checked = true;
+        $("quota").value = "100";
+        $("formTitle").textContent = "Tambah komunitas / instansi";
+        $("saveCommunity").textContent = "Simpan instansi";
+        $("cancelEdit").classList.add("hidden");
+        fieldDraft = defaultFields();
+        clearFormMessage();
+        renderFields();
+      }
+
+      function editCommunity(community) {
+        $("communityId").value = community.id;
+        $("name").value = community.nama;
+        $("category").value = community.kategori;
+        $("quota").value = community.kuota;
+        $("active").checked = community.active !== false;
+        $("formTitle").textContent = `Edit: ${community.nama}`;
+        $("saveCommunity").textContent = "Simpan perubahan";
+        $("cancelEdit").classList.remove("hidden");
+        fieldDraft = (community.formFields || defaultFields()).map((field) => ({ ...field, options: [...(field.options || [])] }));
+        clearFormMessage();
+        renderFields();
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+
+      async function loadCommunities() {
+        $("status").textContent = "Memuat daftar instansi…";
+        try {
+          const data = await api("/api/admin/communities");
+          communities = data.communities;
+          $("communities").innerHTML = communities.length ? communities.map((community) => `
+            <tr>
+              <td class="code">${esc(community.id.slice(0, 12))}</td>
+              <td>${esc(community.nama)}</td>
+              <td>${esc(community.kategori)}</td>
+              <td>${community.formFields.length} kolom</td>
+              <td>${community.terdaftar}</td>
+              <td><span class="pill ${community.active ? "ok" : "no"}">${community.active ? "Aktif" : "Nonaktif"}</span></td>
+              <td><div class="community-actions">
+                <button class="btn ghost" data-action="edit" data-id="${esc(community.id)}">Edit</button>
+                <button class="btn ghost" data-action="qr" data-id="${esc(community.id)}" ${community.active ? "" : "disabled"}>QR</button>
+                <button class="btn ghost" data-action="toggle" data-id="${esc(community.id)}">${community.active ? "Nonaktifkan" : "Aktifkan"}</button>
+                <button class="btn danger" data-action="delete" data-id="${esc(community.id)}">Hapus</button>
+              </div></td>
+            </tr>`).join("") : '<tr><td colspan="7">Belum ada instansi.</td></tr>';
+          $("status").textContent = `${communities.length} instansi · diperbarui ${new Date().toLocaleTimeString("id-ID")}`;
+        } catch (error) {
+          $("status").textContent = `Gagal memuat: ${error.message}`;
+        }
+      }
+
+      async function saveCommunity(event) {
+        event.preventDefault();
+        clearFormMessage();
+        const id = $("communityId").value;
+        const payload = {
+          id,
+          nama: $("name").value,
+          kategori: $("category").value,
+          kuota: Number($("quota").value),
+          active: $("active").checked,
+          formFields: fieldDraft,
+        };
+        $("saveCommunity").disabled = true;
+        try {
+          await api("/api/admin/communities", {
+            method: id ? "PATCH" : "POST",
+            body: JSON.stringify(payload),
+          });
+          resetForm();
+          await loadCommunities();
+          showFormMessage("ok", "Instansi dan formulir berhasil disimpan.");
+        } catch (error) {
+          showFormMessage("err", error.message);
+        } finally {
+          $("saveCommunity").disabled = false;
+        }
+      }
+
+      async function showQr(community) {
+        const query = `?communityId=${encodeURIComponent(community.id)}`;
+        $("qrTitle").textContent = `QR pendaftaran · ${community.nama}`;
+        $("qrImage").alt = `QR pendaftaran ${community.nama}`;
+        $("qrImage").src = `/api/registration/qr${query}&v=${Date.now()}`;
+        $("downloadQr").href = `/api/registration/qr${query}&download=1`;
+        $("qrPreview").classList.remove("hidden");
+        $("qrPreview").scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+
+      $("communities").addEventListener("click", async (event) => {
+        const button = event.target.closest("button[data-action]");
+        if (!button) return;
+        const community = communities.find((item) => item.id === button.dataset.id);
+        if (!community) return;
+        try {
+          if (button.dataset.action === "edit") editCommunity(community);
+          if (button.dataset.action === "qr") showQr(community);
+          if (button.dataset.action === "toggle") {
+            await api("/api/admin/communities", {
+              method: "PATCH",
+              body: JSON.stringify({ ...community, active: !community.active }),
+            });
+            await loadCommunities();
+          }
+          if (button.dataset.action === "delete") {
+            if (!confirm(`Hapus "${community.nama}"? Instansi dengan peserta terdaftar tidak dapat dihapus.`)) return;
+            await api(`/api/admin/communities?id=${encodeURIComponent(community.id)}`, { method: "DELETE" });
+            await loadCommunities();
+          }
+        } catch (error) {
+          alert(error.message);
+        }
+      });
+
+      $("communityForm").addEventListener("submit", saveCommunity);
+      $("cancelEdit").onclick = resetForm;
+      $("reload").onclick = loadCommunities;
+      $("closeQr").onclick = () => $("qrPreview").classList.add("hidden");
+      resetForm();
+      loadCommunities();
+    </script>
+  </body>
+</html>
